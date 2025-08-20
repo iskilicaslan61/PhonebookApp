@@ -149,6 +149,9 @@ Resources:
                 pip3 install Flask-MySql
                 pip3 install boto3
                 dnf install git -y
+                sudo dnf install mariadb105-server -y
+                sudo systemctl start mariadb
+                sudo systemctl enable mariadb
                 echo "${MyDBURI}" > /home/ec2-user/dbserver.endpoint
                 cd /home/ec2-user
                 TOKEN=$(aws --region=us-east-1 ssm get-parameter --name /clarusway/phonebook/token --with-decryption --query 'Parameter.Value' --output text)
@@ -194,6 +197,7 @@ Resources:
       MasterUserPassword: '{{resolve:ssm-secure:/clarusway/phonebook/password:1}}'
       Port: 3306 
       PubliclyAccessible: true
+    DeletionPolicy: Delete
 
 
   # ------------------------------
