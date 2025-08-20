@@ -1,0 +1,227 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: |
+  CloudFormation Template for Phonebook Application.
+  Creates Application Load Balancer with Auto Scaling Group of Amazon Linux 2023 EC2 Instances
+  hosting Python Flask Web Application. EC2 instances pull app code from GitHub and connect to RDS.
+
+Parameters:
+  MyVPC:
+    Description: VPC Id of your existing account
+    Type: AWS::EC2::VPC::Id
+
+  KeyName:
+    Description: Please enter your Key pair
+    Type: AWS::EC2::KeyPair::KeyName 
+
+  LatestAmiId:
+    Type: 'AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>'
+    Default: '/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.1-x86_64'
+
+  Subnets:
+    Description: Please select your subnets used by ALB and RDS
+    Type: List<AWS::EC2::Subnet::Id>
+
+  MyDbusername:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /clarusway/phonebook/username
+
+
+Resources:
+
+  # ------------------------------
+  # Security Groups
+  # ------------------------------
+  ALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Enable HTTP for Application Load Balancer
+      VpcId: !Ref MyVPC
+      SecurityGroupIngress: 
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+
+  WebServerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Enable HTTP and SSH for Flask webservers
+      VpcId: !Ref MyVPC
+      SecurityGroupIngress: 
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId: !GetAtt ALBSecurityGroup.GroupId
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0   # RECOMMENDED: replace with your own IP
+
+  DBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow MySQL access from WebServer SG
+      VpcId: !Ref MyVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !GetAtt WebServerSecurityGroup.GroupId
+
+
+  # ------------------------------
+  # DB Subnet Group (ensures DB is in same VPC/subnets)
+  # ------------------------------
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Subnet group for phonebook RDS instance
+      SubnetIds: !Ref Subnets
+
+
+  # ------------------------------
+  # Load Balancer & Target Group
+  # ------------------------------
+  ALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      IpAddressType: ipv4 
+      Scheme: internet-facing
+      SecurityGroups:
+        - !GetAtt ALBSecurityGroup.GroupId 
+      Subnets: !Ref Subnets 
+      Type: application
+
+  TG:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties: 
+      HealthyThresholdCount: 2 
+      HealthCheckTimeoutSeconds: 10
+      Port: 80
+      Protocol: HTTP 
+      TargetType: instance 
+      UnhealthyThresholdCount: 3
+      VpcId: !Ref MyVPC
+
+  ALBListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties: 
+      DefaultActions:
+        - TargetGroupArn: !Ref TG
+          Type: forward
+      LoadBalancerArn: !Ref ALB
+      Port: 80
+      Protocol: HTTP
+
+
+  # ------------------------------
+  # EC2 Launch Template & AutoScaling
+  # ------------------------------
+  LT:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData: 
+        ImageId: !Ref LatestAmiId 
+        InstanceType: t2.micro
+        KeyName: !Ref KeyName 
+        IamInstanceProfile: 
+          Name: !Ref MyInstanceProfile
+        SecurityGroupIds:
+          - !GetAtt WebServerSecurityGroup.GroupId
+        TagSpecifications: 
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: !Sub Web Server of ${AWS::StackName} Stack
+        UserData:
+          Fn::Base64:
+            !Sub 
+              - |
+                #! /bin/bash -x
+                dnf update -y
+                dnf install python3 -y
+                dnf install python3-pip -y
+                pip3 install Flask==2.3.3
+                pip3 install Flask-MySql
+                pip3 install boto3
+                dnf install git -y
+                echo "${MyDBURI}" > /home/ec2-user/dbserver.endpoint
+                cd /home/ec2-user
+                TOKEN=$(aws --region=us-east-1 ssm get-parameter --name /clarusway/phonebook/token --with-decryption --query 'Parameter.Value' --output text)
+                git clone https://$TOKEN@github.com/iskilicaslan61/PhonebookApp.git
+                nohup python3 /home/ec2-user/PhonebookApp/phonebook-app.py > /home/ec2-user/flask.log 2>&1 &
+              - MyDBURI: !GetAtt DBInstance.Endpoint.Address
+
+  ASG:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties: 
+      DesiredCapacity: 2
+      HealthCheckGracePeriod: 300
+      HealthCheckType: ELB 
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LT 
+        Version: !GetAtt LT.LatestVersionNumber 
+      MaxSize: 3 
+      MinSize: 1  
+      TargetGroupARNs:
+        - !Ref TG
+      VPCZoneIdentifier: !Ref Subnets
+
+
+  # ------------------------------
+  # RDS Database
+  # ------------------------------
+  DBInstance:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      AllocatedStorage: 20
+      AllowMajorVersionUpgrade: false 
+      AutoMinorVersionUpgrade: false 
+      BackupRetentionPeriod: 0 
+      DBInstanceClass: db.t3.micro
+      DBInstanceIdentifier: phonebook-app 
+      DBName: clarusway_phonebook        
+      VPCSecurityGroups:
+        - !GetAtt DBSecurityGroup.GroupId 
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      Engine: MySQL
+      EngineVersion: 8.0.43
+      MasterUsername: !Ref MyDbusername
+      MasterUserPassword: '{{resolve:ssm-secure:/clarusway/phonebook/password:1}}'
+      Port: 3306 
+      PubliclyAccessible: true
+
+
+  # ------------------------------
+  # IAM Roles
+  # ------------------------------
+  MyInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref MySSMRole
+
+  MySSMRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMFullAccess
+
+
+Outputs:
+  WebsiteURL:
+    Value: !Sub 
+      - http://${ALBAddress}
+      - ALBAddress: !GetAtt ALB.DNSName
+    Description: Phonebook Application Load Balancer URL

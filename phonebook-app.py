@@ -1,9 +1,27 @@
 # Import Flask modules
 from flask import Flask, request, render_template
 from flaskext.mysql import MySQL
+import boto3
 
-# Create an object named app
+def get_ssm_parameters():
+    ssm = boto3.client('ssm', region_name='us-east-1')
+
+    # AWS SSM Parametrelerini çek
+    username_param = ssm.get_parameter(Name='/clarusway/phonebook/username')
+    password_param = ssm.get_parameter(Name="/clarusway/phonebook/password", WithDecryption=True)
+
+
+    # Parametre değerlerini al
+    username = username_param['Parameter']['Value']
+    password = password_param['Parameter']['Value']
+
+    return username, password
+
+# Flask uygulamanızı oluşturun
 app = Flask(__name__)
+
+# SSM'den parametreleri çek
+db_username, db_password = get_ssm_parameters()
 
 # This "/home/ec2-user/dbserver.endpoint" file has to be created from cloudformation template and it has RDS endpoint
 db_endpoint = open("/home/ec2-user/dbserver.endpoint", 'r', encoding='UTF-8') 
@@ -11,8 +29,8 @@ db_endpoint = open("/home/ec2-user/dbserver.endpoint", 'r', encoding='UTF-8')
 # Configure mysql database
 
 app.config['MYSQL_DATABASE_HOST'] = db_endpoint.readline().strip()
-app.config['MYSQL_DATABASE_USER'] = 'admin'
-app.config['MYSQL_DATABASE_PASSWORD'] = 'clarusway_1234'
+app.config['MYSQL_DATABASE_USER'] = db_username
+app.config['MYSQL_DATABASE_PASSWORD'] = db_password
 app.config['MYSQL_DATABASE_DB'] = 'clarusway_phonebook'
 app.config['MYSQL_DATABASE_PORT'] = 3306
 db_endpoint.close()
@@ -61,14 +79,19 @@ def insert_person(name, number):
     cursor.execute(query)
     row = cursor.fetchone()
     if row is not None: 
-        return f'Person with name {row[1].title()} already exits.'
+        return f'Person with name {row[1].title()} already exists.'
+    
+    # Validate phone number length
+    if len(number.strip()) < 10:
+        return f'Phone number must be at least 10 digits long.'
+    
     insert = f"""
     INSERT INTO phonebook (name, number)
     VALUES ('{name.strip().lower()}', '{number}');
     """
     cursor.execute(insert)
     result = cursor.fetchall()
-    return f'Person {name.strip().title()} added to Phonebook successfully' # person given by user added to phonebook 
+    return f'Person {name.strip().title()} added to Phonebook successfully' # person given by user added to phonebook
 
 # Write a function named `update_person` which updates the person's record in the phonebook table,
 # and returns text info about result of the operation
@@ -80,9 +103,14 @@ def update_person(name, number):
     row = cursor.fetchone()
     if row is None: 
         return f'Person with name {name.strip().title()} does not exist.'
+    
+    # Validate phone number length
+    if len(number.strip()) < 10:
+        return f'Phone number must be at least 10 digits long.'
+    
     update = f"""
     UPDATE phonebook
-    SET name='{row[1]}', number = '{number}'
+    SET name='{name.strip().lower()}', number = '{number}'
     WHERE id= {row[0]};
     """
     cursor.execute(update)
@@ -115,9 +143,9 @@ def find_records():
     if request.method == 'POST':
         keyword = request.form['username']
         persons_app = find_persons(keyword) 
-        return render_template('index.html', persons_html=persons_app, keyword=keyword, show_result=True, developer_name='YOUR_NAME_HERE')
+        return render_template('index.html', persons_html=persons_app, keyword=keyword, show_result=True, developer_name='osvaldo')
     else:
-        return render_template('index.html', show_result=False, developer_name='YOUR_NAME_HERE')
+        return render_template('index.html', show_result=False, developer_name='osvaldo')
 
 
 # Write a function named `add_record` which inserts new record to the database using `GET` and `POST` methods,
@@ -128,18 +156,20 @@ def add_record():
     if request.method == 'POST':
         name = request.form['username']
         if name is None or name.strip() == "":
-            return render_template('add-update.html', not_valid=True, message='Invalid input: Name can not be empty', show_result=False, action_name='save', developer_name='YOUR_NAME_HERE')
+            return render_template('add-update.html', not_valid=True, message='Invalid input: Name can not be empty', show_result=False, action_name='add', developer_name='osvaldo')
         elif name.isdecimal(): 
-            return render_template('add-update.html', not_valid=True, message='Invalid input: Name of person should be text', show_result=False, action_name='save', developer_name='YOUR_NAME_HERE')
+            return render_template('add-update.html', not_valid=True, message='Invalid input: Name of person should be text', show_result=False, action_name='add', developer_name='osvaldo')
         phone_number = request.form['phonenumber']
         if phone_number is None or phone_number.strip() == "": 
-            return render_template('add-update.html', not_valid=True, message='Invalid input: Phone number can not be empty', show_result=False, action_name='save', developer_name='YOUR_NAME_HERE')
+            return render_template('add-update.html', not_valid=True, message='Invalid input: Phone number can not be empty', show_result=False, action_name='add', developer_name='osvaldo')
         elif not phone_number.isdecimal(): 
-            return render_template('add-update.html', not_valid=True, message='Invalid input: Phone number should be in numeric format', show_result=False, action_name='save', developer_name='YOUR_NAME_HERE')
+            return render_template('add-update.html', not_valid=True, message='Invalid input: Phone number should be in numeric format', show_result=False, action_name='add', developer_name='osvaldo')
+        elif len(phone_number.strip()) < 10:
+            return render_template('add-update.html', not_valid=True, message='Invalid input: Phone number must be at least 10 digits long', show_result=False, action_name='add', developer_name='osvaldo')
         result_app = insert_person(name, phone_number)
-        return render_template('add-update.html', show_result=True, result_html=result_app, not_valid=False, action_name='save', developer_name='YOUR_NAME_HERE') 
+        return render_template('add-update.html', show_result=True, result_html=result_app, not_valid=False, action_name='add', developer_name='osvaldo') 
     else:
-        return render_template('add-update.html', show_result=False, not_valid=False, action_name='save', developer_name='YOUR_NAME_HERE')
+        return render_template('add-update.html', show_result=False, not_valid=False, action_name='add', developer_name='osvaldo')
 
 # Write a function named `update_record` which updates the record in the db using `GET` and `POST` methods,
 # using template files named `add-update.html` given under `templates` folder
@@ -149,17 +179,18 @@ def update_record():
     if request.method == 'POST':
         name = request.form['username']
         if name is None or name.strip() == "":
-            return render_template('add-update.html', not_valid=True, message='Invalid input: Name can not be empty', show_result=False, action_name='update', developer_name='YOUR_NAME_HERE')
+            return render_template('add-update.html', not_valid=True, message='Invalid input: Name can not be empty', show_result=False, action_name='update', developer_name='osvaldo')
         phone_number = request.form['phonenumber']
-        if phone_number is None or phone_number.strip() == "":
-            return render_template('add-update.html', not_valid=True, message='Invalid input: Phone number can not be empty', show_result=False, action_name='update', developer_name='YOUR_NAME_HERE')
-        elif not phone_number.isdecimal():
-            return render_template('add-update.html', not_valid=True, message='Invalid input: Phone number should be in numeric format', show_result=False, action_name='update', developer_name='YOUR_NAME_HERE')
-
+        if phone_number is None or phone_number.strip() == "": 
+            return render_template('add-update.html', not_valid=True, message='Invalid input: Phone number can not be empty', show_result=False, action_name='update', developer_name='osvaldo')
+        elif not phone_number.isdecimal(): 
+            return render_template('add-update.html', not_valid=True, message='Invalid input: Phone number should be in numeric format', show_result=False, action_name='update', developer_name='osvaldo')
+        elif len(phone_number.strip()) < 10:
+            return render_template('add-update.html', not_valid=True, message='Invalid input: Phone number must be at least 10 digits long', show_result=False, action_name='update', developer_name='osvaldo')
         result_app = update_person(name, phone_number) 
-        return render_template('add-update.html', show_result=True, result_html=result_app, not_valid=False, action_name='update', developer_name='YOUR_NAME_HERE') 
+        return render_template('add-update.html', show_result=True, result_html=result_app, not_valid=False, action_name='update', developer_name='osvaldo') 
     else:
-        return render_template('add-update.html', show_result=False, not_valid=False, action_name='update', developer_name='YOUR_NAME_HERE')
+        return render_template('add-update.html', show_result=False, not_valid=False, action_name='update', developer_name='osvaldo')
 
 # Write a function named `delete_record` which updates the record in the db using `GET` and `POST` methods,
 # using template files named `delete.html` given under `templates` folder
@@ -169,11 +200,11 @@ def delete_record():
     if request.method == 'POST':
         name = request.form['username']
         if name is None or name.strip() == "":
-            return render_template('delete.html', not_valid=True, message='Invalid input: Name can not be empty', show_result=False, developer_name='YOUR_NAME_HERE')
+            return render_template('delete.html', not_valid=True, message='Invalid input: Name can not be empty', show_result=False, developer_name='osvaldo')
         result_app = delete_person(name)
-        return render_template('delete.html', show_result=True, result_html=result_app, not_valid=False, developer_name='YOUR_NAME_HERE') 
+        return render_template('delete.html', show_result=True, result_html=result_app, not_valid=False, developer_name='osvaldo') 
     else:
-        return render_template('delete.html', show_result=False, not_valid=False, developer_name='YOUR_NAME_HERE')
+        return render_template('delete.html', show_result=False, not_valid=False, developer_name='osvaldo')
 
 
 # Add a statement to run the Flask application which can be reached from any host on port 80.
